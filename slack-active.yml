@@ -1,0 +1,70 @@
+name: Slack Active
+
+on:
+  schedule:
+    - cron: '*/5 6-16 * * 1-5'  # Mon-Fri, UTC 06:00-16:55 (GMT+3 09:00-19:55)
+  workflow_dispatch:  # Manual trigger
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check Time and Set Active
+        env:
+          SLACK_TOKEN: ${{ secrets.SLACK_TOKEN }}
+          SLACK_COOKIE: ${{ secrets.SLACK_COOKIE }}
+        run: |
+          python3 << 'EOF'
+          import os
+          import hashlib
+          import datetime
+          import random
+          import requests
+
+          # Calculate time for GMT+3
+          utc_now = datetime.datetime.utcnow()
+          local_now = utc_now + datetime.timedelta(hours=3)
+
+          # Daily random seed (stays same for the day)
+          seed = hashlib.md5(local_now.strftime("%Y-%m-%d").encode()).hexdigest()
+          random.seed(seed)
+
+          # Random start: between 9:00-10:00
+          start_minute = random.randint(0, 59)
+          start_time = local_now.replace(hour=9, minute=start_minute, second=0, microsecond=0)
+
+          # Random end: between 18:00-19:00
+          end_minute = random.randint(0, 59)
+          end_time = local_now.replace(hour=18, minute=end_minute, second=0, microsecond=0)
+
+          print(f"Now: {local_now.strftime('%H:%M')} (GMT+3)")
+          print(f"Today's hours: {start_time.strftime('%H:%M')} - {end_time.strftime('%H:%M')}")
+
+          # Weekend check
+          if local_now.weekday() >= 5:
+              print("Weekend - skipping")
+              exit(0)
+
+          # Work hours check
+          if not (start_time <= local_now <= end_time):
+              print("Outside work hours - skipping")
+              exit(0)
+
+          # Ping Slack
+          print("Within work hours - setting active...")
+
+          response = requests.post(
+              "https://slack.com/api/users.setPresence",
+              headers={
+                  "Authorization": f"Bearer {os.environ['SLACK_TOKEN']}",
+                  "Cookie": f"d={os.environ['SLACK_COOKIE']}"
+              },
+              data={"presence": "auto"}
+          )
+
+          result = response.json()
+          if result.get("ok"):
+              print("Success: Set as active")
+          else:
+              print(f"Error: {result.get('error')}")
+          EOF

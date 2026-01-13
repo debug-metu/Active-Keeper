@@ -1,0 +1,110 @@
+name: Teams Active
+
+on:
+  schedule:
+    - cron: '*/5 6-16 * * 1-5'  # Mon-Fri, UTC 06:00-16:55 (GMT+3 09:00-19:55)
+  workflow_dispatch:  # Manual trigger
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check Time and Set Active
+        env:
+          TEAMS_CLIENT_ID: ${{ secrets.TEAMS_CLIENT_ID }}
+          TEAMS_REFRESH_TOKEN: ${{ secrets.TEAMS_REFRESH_TOKEN }}
+        run: |
+          python3 << 'EOF'
+          import os
+          import hashlib
+          import datetime
+          import random
+          import requests
+
+          # Calculate time for GMT+3
+          utc_now = datetime.datetime.utcnow()
+          local_now = utc_now + datetime.timedelta(hours=3)
+
+          # Daily random seed (stays same for the day)
+          seed = hashlib.md5(local_now.strftime("%Y-%m-%d").encode()).hexdigest()
+          random.seed(seed)
+
+          # Random start: between 9:00-10:00
+          start_minute = random.randint(0, 59)
+          start_time = local_now.replace(hour=9, minute=start_minute, second=0, microsecond=0)
+
+          # Random end: between 18:00-19:00
+          end_minute = random.randint(0, 59)
+          end_time = local_now.replace(hour=18, minute=end_minute, second=0, microsecond=0)
+
+          print(f"Now: {local_now.strftime('%H:%M')} (GMT+3)")
+          print(f"Today's hours: {start_time.strftime('%H:%M')} - {end_time.strftime('%H:%M')}")
+
+          # Weekend check
+          if local_now.weekday() >= 5:
+              print("Weekend - skipping")
+              exit(0)
+
+          # Work hours check
+          if not (start_time <= local_now <= end_time):
+              print("Outside work hours - skipping")
+              exit(0)
+
+          print("Within work hours - setting active...")
+
+          # 1. Get new access token using refresh token
+          client_id = os.environ['TEAMS_CLIENT_ID']
+          refresh_token = os.environ['TEAMS_REFRESH_TOKEN']
+
+          token_response = requests.post(
+              "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+              data={
+                  "client_id": client_id,
+                  "grant_type": "refresh_token",
+                  "refresh_token": refresh_token,
+                  "scope": "Presence.ReadWrite offline_access"
+              }
+          )
+
+          if token_response.status_code != 200:
+              print(f"Token error: {token_response.status_code}")
+              print(token_response.text)
+              print("\nRefresh token may have expired.")
+              print("Follow the README to get a new token.")
+              exit(1)
+
+          token_data = token_response.json()
+          access_token = token_data.get("access_token")
+
+          if not access_token:
+              print("Could not get access token!")
+              exit(1)
+
+          print("Access token obtained successfully")
+
+          # 2. Update presence using Microsoft Graph API
+          headers = {
+              "Authorization": f"Bearer {access_token}",
+              "Content-Type": "application/json"
+          }
+
+          payload = {
+              "sessionId": "active-keeper-session",
+              "availability": "Available",
+              "activity": "Available",
+              "expirationDuration": "PT10M"  # 10 minutes validity
+          }
+
+          response = requests.post(
+              "https://graph.microsoft.com/v1.0/me/presence/setPresence",
+              headers=headers,
+              json=payload
+          )
+
+          if response.status_code == 200:
+              print("Success: Set as active on Teams!")
+          elif response.status_code == 403:
+              print("Error: Permission denied. Company policy may be blocking this.")
+          else:
+              print(f"Error: {response.status_code} - {response.text}")
+          EOF
